@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block content %}
+<div class="login-layout">
+  <section class="login-hero">
+    <div class="hero-badge">FIRE SAFETY OPERATIONS</div>
+    <div class="hero-symbol">
+      <img src="{{ url_for('static', filename='firewatch-flame.png') }}" alt="Blue flame">
+    </div>
+    <h1>See the status.<br><em>Stay prepared.</em></h1>
+    <p>A centralized workspace concept for extinguisher inspections, location records, and safety alerts.</p>
+    <div class="hero-bottom">
+    </div>
+  </section>
+
+  <section class="login-panel">
+    <div class="login-card">
+      <div class="brand login-brand">
+        <div class="brand-mark">
+          <img src="{{ url_for('static', filename='firewatch-flame.png') }}" alt="">
+        </div>
+        <div>
+          <strong>FireWatch</strong>
+        </div>
+      </div>
+      <h2>Welcome back</h2>
+      <p class="muted">Sign in to the safety operations dashboard.</p>
+      <form method="post" class="form-stack">
+        <label>
+          Username
+          <input name="username" required autocomplete="username" placeholder="Enter your username">
+        </label>
+        <label>
+          Password
+          <input type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
+        </label>
+        <button class="btn primary full">Sign in <span>→</span></button>
+      </form>
+    </div>
+  </section>
+</div>
+{% endblock %}

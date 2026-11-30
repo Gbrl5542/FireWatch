@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Reports{% endblock %}
+{% block page_heading %}Reports & analytics{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Safety records</h2>
+    <p class="muted">Summary of the current demo registry and inspection history.</p>
+  </div>
+  {% if current_role in ['Safety Officer', 'Auditor'] %}
+  <a class="btn secondary" href="{{ url_for('export_reports') }}">Export CSV</a>
+  {% endif %}
+  <button class="btn secondary" onclick="window.print()">Print / Save PDF</button>
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-top"><span>Registered units</span><span class="stat-icon">♧</span></div>
+    <strong>{{ units|length }}</strong>
+    <small>Current inventory</small>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span>Normal status</span><span class="mini-dot green"></span></div>
+    <strong>{{ units|selectattr('status','equalto','Normal')|list|length }}</strong>
+    <small>Reported normal</small>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span>Inspection records</span><span class="stat-icon">✓</span></div>
+    <strong>{{ inspections|length }}</strong>
+    <small>Recorded inspections</small>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h3>Inventory report</h3>
+      <p>Unit status and inspection due dates</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Unit ID</th>
+          <th>Branch / location</th>
+          <th>Status</th>
+          <th>Last inspection</th>
+          <th>Next due</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in units %}
+        <tr>
+          <td><b>{{ u.unit_code }}</b></td>
+          <td>{{ u.building }}<small>{{ u.floor }} · {{ u.location }}</small></td>
+          <td><span class="status {{ u.status|lower|replace(' ','-') }}">{{ u.status }}</span></td>
+          <td>{{ u.last_inspection or '—' }}</td>
+          <td>{{ u.next_inspection or '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="panel">
+  <div class="panel-head">
+    <div>
+      <h3>Inspection report</h3>
+      <p>Recorded outcomes</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Date</th>
+          <th>Unit ID</th>
+          <th>Inspector</th>
+          <th>Result</th>
+          <th>Notes</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for i in inspections %}
+        <tr>
+          <td>{{ i.inspection_date }}</td>
+          <td>{{ i.unit_code }}</td>
+          <td>{{ i.inspector }}</td>
+          <td>{{ i.result }}</td>
+          <td>{{ i.notes or '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="empty">No inspection records yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

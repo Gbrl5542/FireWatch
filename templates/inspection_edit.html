@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Edit inspection{% endblock %}
+{% block page_heading %}Edit inspection{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Update inspection result</h2>
+    <p class="muted">{{ inspection.unit_code }} · {{ inspection.location }} · Recorded by {{ inspection.inspector }}</p>
+  </div>
+</div>
+
+<form method="post" class="panel form-panel">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <label>
+      Inspection date *
+      <input type="date" name="inspection_date" value="{{ inspection.inspection_date }}" required>
+    </label>
+    <label>
+      Result *
+      <select name="result" id="result-select" required>
+        {% for result in results %}
+        <option value="{{ result }}" {% if inspection.result == result %}selected{% endif %}>{{ result }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      Measured weight (kg)
+      <input
+        type="number"
+        step="0.1"
+        min="0"
+        name="measured_weight"
+        id="measured-weight"
+        value="{{ inspection.measured_weight if inspection.measured_weight is not none else '' }}"
+      >
+      <small class="muted compact-meta">Minimum: {{ minimum_weight }} kg</small>
+    </label>
+    <label>
+      Inspector
+      <input value="{{ inspection.inspector }}" readonly>
+    </label>
+    <label class="span-two">
+      Notes
+      <textarea name="notes" id="inspection-notes" rows="3">{{ inspection.notes or '' }}</textarea>
+    </label>
+  </div>
+  <div class="form-actions">
+    <a class="btn secondary" href="{{ url_for('inspections', unit_id=inspection.extinguisher_id, selected_only=1) }}">Cancel</a>
+    <button class="btn primary">Save changes</button>
+  </div>
+</form>
+<script>
+  const resultSelect = document.getElementById('result-select');
+  const weightInput = document.getElementById('measured-weight');
+  const notesField = document.getElementById('inspection-notes');
+
+  function syncInspectionFields() {
+    const isRemoved = resultSelect.value === 'Removed';
+    weightInput.disabled = isRemoved;
+    if (isRemoved) weightInput.value = '';
+    notesField.required = resultSelect.value !== 'Normal';
+  }
+
+  resultSelect.addEventListener('change', syncInspectionFields);
+  syncInspectionFields();
+</script>
+{% endblock %}

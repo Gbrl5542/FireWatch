@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>{% block title %}FireWatch{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  </head>
+  <body>
+    {% if current_user %}
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">
+          <img src="{{ url_for('static', filename='firewatch-flame.png') }}" alt="">
+        </div>
+        <div>
+          <strong>FireWatch</strong>
+        </div>
+      </div>
+      <nav>
+        <span class="nav-label">WORKSPACE</span>
+        <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint=='dashboard' else '' }}">▦ <span>Dashboard</span></a>
+        <a href="{{ url_for('extinguishers') }}" class="{{ 'active' if request.endpoint in ['extinguishers','new_extinguisher','edit_extinguisher'] else '' }}">♧ <span>Extinguishers</span></a>
+        <a href="{{ url_for('inspections') }}" class="{{ 'active' if request.endpoint=='inspections' else '' }}">✓ <span>Inspections</span></a>
+        <a href="{{ url_for('alerts') }}" class="{{ 'active' if request.endpoint in ['alerts','acknowledge_alert'] else '' }}">⚑ <span>Alerts</span></a>
+        <a href="{{ url_for('reports') }}" class="{{ 'active' if request.endpoint=='reports' else '' }}">▤ <span>Reports</span></a>
+        {% if current_role in ['Administrator', 'Auditor'] %}
+        <span class="nav-label">ADMINISTRATION</span>
+        <a href="{{ url_for('users') }}">⚙ <span>Users & activity</span></a>
+        {% endif %}
+      </nav>
+      <div class="side-bottom">
+        <form method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+          <button class="logout">↪ Sign out</button>
+        </form>
+      </div>
+    </aside>
+    {% endif %}
+
+    <main class="{{ 'main-with-sidebar' if current_user else 'main-auth' }}">
+      {% if current_user %}
+      <header class="topbar">
+        <div>
+          <span class="eyebrow">OPERATIONS / FIRE SAFETY</span>
+          <h1>{% block page_heading %}Overview{% endblock %}</h1>
+        </div>
+        <div class="profile">
+          <div class="avatar">{{ current_user[:1]|upper }}</div>
+          <div>
+            <b>{{ current_user }}</b>
+            <small>{{ current_role }}</small>
+          </div>
+        </div>
+      </header>
+      {% endif %}
+
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+        <div class="flash-wrap">
+          {% for category,message in messages %}
+          <div class="flash {{ category }}">{{ message }}</div>
+          {% endfor %}
+        </div>
+        {% endif %}
+      {% endwith %}
+
+      {% block content %}{% endblock %}
+      <footer>
+        FireWatch
+      </footer>
+    </main>
+  </body>
+</html>

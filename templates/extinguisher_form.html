@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ 'Edit' if unit else 'Add' }} extinguisher{% endblock %}
+{% block page_heading %}{{ 'Edit extinguisher' if unit else 'Register extinguisher' }}{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Unit details</h2>
+    <p class="muted">Only enter approved, non-sensitive demo or operational data.</p>
+  </div>
+  <a class="btn secondary" href="{{ url_for('extinguishers') }}">← Back to registry</a>
+</div>
+
+<form method="post" class="panel form-panel">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <div class="form-grid">
+    <div class="span-two muted" style="font-size:11px; margin-bottom:-8px;">The minimum weight is 5.8 kg for all extinguisher types. Status and next inspection are calculated automatically.</div>
+    <label>
+      Unit ID *
+      <input name="unit_code" required value="{{ unit.unit_code if unit else '' }}" placeholder="e.g. RCBC-FE-005">
+    </label>
+    <label>
+      Branch / building *
+      <input name="building" required value="{{ unit.building if unit else 'RCBC Demo Branch' }}">
+    </label>
+    <label>
+      Floor *
+      <input name="floor" required value="{{ unit.floor if unit else '' }}" placeholder="e.g. Ground Floor">
+    </label>
+    <label>
+      Assigned location *
+      <input name="location" required value="{{ unit.location if unit else '' }}" placeholder="General location only">
+    </label>
+    <label>
+      Extinguisher type
+      <select name="extinguisher_type">
+        {% for t in ['ABC Dry Chemical','CO2','Foam','Water Mist','Other'] %}
+        <option {% if unit and unit.extinguisher_type==t %}selected{% endif %}>{{ t }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>
+      Bracket ID
+      <input name="bracket_id" value="{{ unit.bracket_id if unit else '' }}">
+    </label>
+    <label>
+      Last inspection
+      <input type="date" name="last_inspection" value="{{ unit.last_inspection if unit and unit.last_inspection else '' }}">
+    </label>
+    <label class="span-two">
+      Notes
+      <textarea name="notes" rows="3" placeholder="Optional notes">{{ unit.notes if unit else '' }}</textarea>
+    </label>
+  </div>
+  <div class="form-actions">
+    <a class="btn secondary" href="{{ url_for('extinguishers') }}">Cancel</a>
+    <button class="btn primary">Save unit</button>
+  </div>
+</form>
+{% endblock %}
