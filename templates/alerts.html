@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}Alerts{% endblock %}
+{% block page_heading %}Safety alerts{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Alert center</h2>
+  </div>
+</div>
+
+<section class="panel">
+  <div class="alert-toolbar">
+    <div class="alert-tabs">
+      {% for tab in ['All', 'Open', 'Acknowledged', 'Resolved'] %}
+      <a href="{{ url_for('alerts', state=tab) }}" class="alert-tab {% if active_filter == tab %}active{% endif %}">
+        {{ tab }} <span>{{ counts.get(tab, 0) }}</span>
+      </a>
+      {% endfor %}
+    </div>
+    {% if current_role == 'Safety Officer' and counts.get('Open', 0) > 0 %}
+    <form method="post" action="{{ url_for('acknowledge_all_alerts') }}">
+      <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+      <button class="btn secondary small">Acknowledge all</button>
+    </form>
+    {% endif %}
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Alert</th>
+          <th>Unit / location</th>
+          <th>Time</th>
+          <th>State</th>
+          {% if current_role == 'Safety Officer' %}<th>Action</th>{% endif %}
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in alerts %}
+        <tr>
+          <td>
+            <b>{{ a.alert_type }}</b>
+            <small>{{ a.message }}</small>
+          </td>
+          <td>
+            {{ a.unit_code }}
+            <small>{{ a.floor }} · {{ a.location }}</small>
+          </td>
+          <td>{{ a.created_at|format_alert_time }}</td>
+          <td>
+            <div class="alert-state-wrap">
+              <span class="status alert-state-{{ a.alert_state|lower|replace(' ', '-') }}">{{ a.alert_state }}</span>
+              {% if a.alert_state == 'Acknowledged' and a.acknowledged_by %}
+              <small class="muted helper-by">by {{ a.acknowledged_by }}</small>
+              {% endif %}
+            </div>
+          </td>
+          {% if current_role == 'Safety Officer' %}
+          <td>
+            {% if a.alert_state == 'Open' %}
+            <div class="alert-actions">
+              <form method="post" action="{{ url_for('acknowledge_alert',alert_id=a.id) }}">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <button class="btn small secondary">Acknowledge</button>
+              </form>
+              <a class="text-link" href="{{ url_for('inspections', unit_id=a.extinguisher_id) }}">Record inspection</a>
+            </div>
+            {% elif a.alert_state == 'Acknowledged' %}
+            <a class="text-link" href="{{ url_for('inspections', unit_id=a.extinguisher_id) }}">Record inspection</a>
+            {% else %}
+            —
+            {% endif %}
+          </td>
+          {% endif %}
+        </tr>
+        {% else %}
+        <tr>
+          <td colspan="{{ 5 if current_role == 'Safety Officer' else 4 }}" class="empty">No alerts recorded.</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

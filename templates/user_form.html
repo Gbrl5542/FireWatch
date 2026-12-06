@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}Edit user{% endblock %}
+{% block page_heading %}Edit user{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Update account</h2>
+    <p class="muted">Leave the password blank to keep the current password.</p>
+  </div>
+  <a class="btn secondary" href="{{ url_for('users') }}">← Back to users</a>
+</div>
+
+<form method="post" class="panel form-panel">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <div class="form-stack">
+    <label>Full name<input name="full_name" value="{{ user.full_name }}" required></label>
+    <label>Username<input name="username" value="{{ user.username }}" required></label>
+    <label>New password<input type="password" name="password" minlength="10" autocomplete="new-password"></label>
+    <label>
+      Role
+      <select name="role" required>
+        {% for role in roles %}
+        <option value="{{ role }}" {% if user.role == role %}selected{% endif %}>{{ role }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </div>
+  <div class="form-actions">
+    <a class="btn secondary" href="{{ url_for('users') }}">Cancel</a>
+    <button class="btn primary" type="submit">Save changes</button>
+  </div>
+</form>
+{% endblock %}

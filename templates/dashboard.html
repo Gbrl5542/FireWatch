@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block page_heading %}Dashboard overview{% endblock %}
+{% block content %}
+<div class="welcome-row">
+  <div>
+    <h2>Safety at a glance</h2>
+    <p class="muted">A consolidated view of registered extinguishers and inspection activity.</p>
+  </div>
+  {% if current_role == 'Safety Officer' %}
+  <a class="btn primary" href="{{ url_for('inspections') }}">＋ Record inspection</a>
+  {% endif %}
+</div>
+
+<div class="stats-grid">
+  <div class="stat-card">
+    <div class="stat-top">
+      <span>Total units</span>
+      <img class="stat-extinguisher-icon" src="{{ url_for('static', filename='extinguisher-icon.png') }}" alt="" aria-hidden="true">
+    </div>
+    <strong>{{ units|length }}</strong>
+    <small>Registered extinguishers</small>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span>Normal</span><span class="mini-dot green"></span></div>
+    <strong>{{ counts['Normal'] }}</strong>
+    <small>Reported normal</small>
+  </div>
+  <div class="stat-card">
+    <div class="stat-top"><span>Needs attention</span><span class="mini-dot amber"></span></div>
+    <strong>{{ units|length - counts['Normal'] }}</strong>
+    <small>Non-normal statuses</small>
+  </div>
+  <a class="stat-card open-alerts-card" href="{{ url_for('alerts', state='Open') }}">
+    <div class="stat-top">
+      <span>Open alerts</span>
+      <span class="stat-icon alert-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9"></path>
+          <path d="M10 21h4"></path>
+        </svg>
+      </span>
+    </div>
+    <strong>{{ open_alert_count }}</strong>
+    <small>Awaiting acknowledgement</small>
+  </a>
+</div>
+
+<div class="dashboard-grid">
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h3>Extinguisher status</h3>
+        <p>Latest status in the demo registry</p>
+      </div>
+      <a class="text-link dashboard-link" href="{{ url_for('extinguishers') }}">View all →</a>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Unit ID</th>
+            <th>Assigned location</th>
+            <th>Status</th>
+            <th>Updated</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for u in units %}
+          <tr>
+            <td><b>{{ u.unit_code }}</b><small>{{ u.extinguisher_type }}</small></td>
+            <td>{{ u.floor }}<small>{{ u.location }}</small></td>
+            <td><span class="status {{ u.status|lower|replace(' ','-') }}">{{ u.status }}</span></td>
+            <td>{{ u.updated_at }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="empty">No units registered yet.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="distribution-panel">
+    <div class="panel-head">
+      <h3>Status Distribution</h3>
+    </div>
+    <div class="distribution-card">
+      <div class="donut-wrap">
+        <div class="donut-chart" style="background: {{ chart_background }};">
+          <div class="donut-center">
+            <strong>{{ units|length }}</strong>
+            <span>Total Units</span>
+          </div>
+        </div>
+      </div>
+      <div class="legend">
+        {% for label, value, tone in distribution %}
+        <div class="legend-row">
+          <span class="legend-mark" style="background: {{ tone }};" aria-hidden="true"></span>
+          <span class="legend-label">{{ label }}</span>
+          <span class="legend-value">({{ value }})</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+  </section>
+</div>
+
+<div class="bottom-grid">
+  <section class="panel">
+    <div class="panel-head">
+      <div>
+        <h3>Recent inspections</h3>
+        <p>Latest recorded checks</p>
+      </div>
+      <a class="text-link dashboard-link" href="{{ url_for('inspections') }}">Inspection log →</a>
+    </div>
+    {% for i in inspections %}
+    <div class="recent-row">
+      <div class="recent-check">✓</div>
+      <div>
+        <b>{{ i.unit_code }}</b>
+        <small>{{ i.inspector }} · {{ i.inspection_date }}</small>
+      </div>
+      <span class="status {{ i.result|lower|replace(' ','-') }}">{{ i.result }}</span>
+    </div>
+    {% else %}
+    <div class="empty">
+      No inspection records yet.
+      {% if current_role == 'Safety Officer' %}Use “Record inspection” to add one.{% endif %}
+    </div>
+    {% endfor %}
+  </section>
+  <section class="insight-card">
+    <span class="eyebrow">WORKFLOW REMINDER</span>
+    <h3>Keep inspection records current.</h3>
+    <p>Record each physical inspection and follow up on non-normal statuses. Dashboard data is demo information until a real sensor integration is approved and implemented.</p>
+    <a class="text-link reports-link" href="{{ url_for('reports') }}">Review reports →</a>
+  </section>
+</div>
+{% endblock %}

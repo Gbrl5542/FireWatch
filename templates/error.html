@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Error {{ code }}{% endblock %}
+{% block page_heading %}Request unavailable{% endblock %}
+{% block content %}
+<section class="panel error-panel">
+  <div class="error-code">{{ code }}</div>
+  <h2>We couldn't complete that request.</h2>
+  <p class="muted">{{ message }}</p>
+  <a class="btn primary" href="{{ url_for('dashboard') if current_user else url_for('login') }}">
+    Return to safety dashboard
+  </a>
+</section>
+{% endblock %}
