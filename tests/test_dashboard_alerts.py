@@ -2,6 +2,7 @@ import os
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import app as firewatch
 
@@ -122,6 +123,30 @@ class DashboardAlertTests(unittest.TestCase):
                 alert_types[0]["message"],
                 "Extinguisher is not secured in its bracket.",
             )
+
+    def test_new_status_alerts_are_emailed_to_verified_users_once(self):
+        with firewatch.app.app_context():
+            firewatch.db().execute(
+                "UPDATE users SET email='verified@example.com', email_verified=1 WHERE id=2"
+            )
+            firewatch.db().commit()
+
+        with patch.object(firewatch, "send_email") as send_email:
+            response = self.client.get("/dashboard")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(send_email.call_count, 2)
+
+            second_response = self.client.get("/dashboard")
+            self.assertEqual(second_response.status_code, 200)
+            self.assertEqual(send_email.call_count, 2)
+
+        self.assertEqual(
+            {call.args[0] for call in send_email.call_args_list},
+            {"verified@example.com"},
+        )
+        self.assertTrue(
+            all("FireWatch status alert:" in call.args[1] for call in send_email.call_args_list)
+        )
 
 
 if __name__ == "__main__":

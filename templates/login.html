@@ -23,17 +23,18 @@
           <strong>FireWatch</strong>
         </div>
       </div>
-      <h2>Welcome back</h2>
+      <h2><span class="login-desktop-title">Welcome back</span><span class="login-mobile-title">Sign in</span></h2>
       <p class="muted">Sign in to the safety operations dashboard.</p>
       <form method="post" class="form-stack">
         <label>
-          Username
-          <input name="username" required autocomplete="username" placeholder="Enter your username">
+          Email address or username
+          <input name="username" required autocomplete="username" placeholder="Enter your email or username">
         </label>
         <label>
           Password
           <input type="password" name="password" required autocomplete="current-password" placeholder="Enter your password">
         </label>
+        <a class="forgot-password-link" href="{{ url_for('forgot_password') }}">Forgot password?</a>
         <button class="btn primary full">Sign in <span>→</span></button>
       </form>
     </div>

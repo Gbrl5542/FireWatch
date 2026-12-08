@@ -10,11 +10,19 @@
   <a class="btn secondary" href="{{ url_for('users') }}">← Back to users</a>
 </div>
 
+{% if user.email and not user.email_verified %}
+<form method="post" action="{{ url_for('resend_email_verification', user_id=user.id) }}" class="form-actions">
+  <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+  <button class="btn secondary" type="submit">Resend verification</button>
+</form>
+{% endif %}
+
 <form method="post" class="panel form-panel">
   <input type="hidden" name="_csrf" value="{{ csrf_token }}">
   <div class="form-stack">
     <label>Full name<input name="full_name" value="{{ user.full_name }}" required></label>
     <label>Username<input name="username" value="{{ user.username }}" required></label>
+    <label>Email address<input type="email" name="email" value="{{ user.email or '' }}" autocomplete="email"></label>
     <label>New password<input type="password" name="password" minlength="10" autocomplete="new-password"></label>
     <label>
       Role

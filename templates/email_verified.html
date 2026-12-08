@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Email verified · FireWatch</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  </head>
+  <body class="email-verification-page">
+    <main class="email-verification-card">
+      <img src="{{ url_for('static', filename='firewatch-flame.png') }}" alt="" class="email-verification-logo">
+      <h1>Email verified</h1>
+      <p class="muted">Your email address has been confirmed.</p>
+      <p class="muted">You can now sign in to your account.</p>
+      <a class="btn primary" href="{{ url_for('login') }}">Sign in</a>
+    </main>
+  </body>
+</html>

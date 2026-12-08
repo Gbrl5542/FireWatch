@@ -8,39 +8,78 @@
   </head>
   <body>
     {% if current_user %}
-    <aside class="sidebar">
-      <div class="brand">
-        <div class="brand-mark">
-          <img src="{{ url_for('static', filename='firewatch-flame.png') }}" alt="">
-        </div>
-        <div>
-          <strong>FireWatch</strong>
-        </div>
-      </div>
-      <nav>
-        <span class="nav-label">WORKSPACE</span>
-        <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint=='dashboard' else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='dashboard-icon.png') }}" alt="" aria-hidden="true"> <span>Dashboard</span></a>
-        <a href="{{ url_for('extinguishers') }}" class="{{ 'active' if request.endpoint in ['extinguishers','new_extinguisher','edit_extinguisher'] else '' }}"><img class="nav-extinguisher-icon" src="{{ url_for('static', filename='extinguisher-icon.png') }}" alt="" aria-hidden="true"> <span>Extinguishers</span></a>
-        <a href="{{ url_for('inspections') }}" class="{{ 'active' if request.endpoint=='inspections' else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='checked-icon.png') }}" alt="" aria-hidden="true"> <span>Inspections</span></a>
-        <a href="{{ url_for('alerts') }}" class="{{ 'active' if request.endpoint in ['alerts','acknowledge_alert'] else '' }}">⚑ <span>Alerts</span></a>
-        <a href="{{ url_for('reports') }}" class="{{ 'active' if request.endpoint=='reports' else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='clipboard-icon.png') }}" alt="" aria-hidden="true"> <span>Reports</span></a>
-        {% if current_role in ['Administrator', 'Auditor'] %}
-        <span class="nav-label">ADMINISTRATION</span>
-        <a href="{{ url_for('users') }}"><img class="nav-status-icon" src="{{ url_for('static', filename='multiple-users-icon.png') }}" alt="" aria-hidden="true"> <span>Users &amp; activity</span></a>
+    <nav class="mobile-bottom-nav" aria-label="Primary navigation">
+      <a href="{{ url_for('dashboard') }}"
+         class="{{ 'active' if request.endpoint == 'dashboard' else '' }}"
+         aria-label="Dashboard" title="Dashboard">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
+      </a>
+      <a href="{{ url_for('extinguishers') }}"
+         class="{{ 'active' if request.endpoint in ['extinguishers','new_extinguisher','edit_extinguisher'] else '' }}"
+         aria-label="Extinguishers" title="Extinguishers">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v2h2v3l-1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10L7 9V6h2zM9 8h6M10 4V2h4v2M14 12h2"/></svg>
+      </a>
+      <a href="{{ url_for('inspections') }}"
+         class="{{ 'mobile-nav-add' if current_role == 'Safety Officer' else '' }} {{ 'active' if request.endpoint in ['inspections','edit_inspection'] else '' }}"
+         aria-label="{{ 'Record inspection' if current_role == 'Safety Officer' else 'Inspections' }}"
+         title="{{ 'Record inspection' if current_role == 'Safety Officer' else 'Inspections' }}">
+        {% if current_role == 'Safety Officer' %}
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        {% else %}
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l2 2h3v16H3V5h3zM8 11h8M8 15h8M8 19h5"/></svg>
         {% endif %}
-      </nav>
-      <div class="side-bottom">
-        <form method="post" action="{{ url_for('logout') }}">
-          <input type="hidden" name="_csrf" value="{{ csrf_token }}">
-          <button class="logout">↪ Sign out</button>
-        </form>
-      </div>
-    </aside>
+      </a>
+      <a href="{{ url_for('alerts') }}"
+         class="{{ 'active' if request.endpoint in ['alerts','acknowledge_alert'] else '' }}"
+         aria-label="Alerts" title="Alerts">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+      </a>
+      <details class="mobile-more">
+        <summary class="{{ 'active' if request.endpoint in ['reports','export_reports','users','edit_user','resend_email_verification','export_user_access','export_audit_logs'] else '' }}"
+                 aria-label="More navigation" title="More">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+        </summary>
+        <div class="mobile-more-menu">
+          <a href="{{ url_for('reports') }}">Reports</a>
+          {% if current_role in ['Administrator', 'Auditor'] %}
+          <a href="{{ url_for('users') }}">Users &amp; activity</a>
+          {% endif %}
+          <form method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+            <button type="submit">Sign out</button>
+          </form>
+        </div>
+      </details>
+    </nav>
     {% endif %}
 
     <main class="{{ 'main-with-sidebar' if current_user else 'main-auth' }}">
       {% if current_user %}
       <header class="topbar">
+        <details class="desktop-nav-dropdown">
+          <summary>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+            <span>Menu</span>
+          </summary>
+          <nav class="desktop-nav-menu" aria-label="Main navigation">
+            <span class="nav-label">WORKSPACE</span>
+            <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint=='dashboard' else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='dashboard-icon.png') }}" alt="" aria-hidden="true"> <span>Dashboard</span></a>
+            <a href="{{ url_for('extinguishers') }}" class="{{ 'active' if request.endpoint in ['extinguishers','new_extinguisher','edit_extinguisher'] else '' }}"><img class="nav-extinguisher-icon" src="{{ url_for('static', filename='extinguisher-icon.png') }}" alt="" aria-hidden="true"> <span>Extinguishers</span></a>
+            <a href="{{ url_for('inspections') }}" class="{{ 'active' if request.endpoint in ['inspections','edit_inspection'] else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='checked-icon.png') }}" alt="" aria-hidden="true"> <span>Inspections</span></a>
+            <a href="{{ url_for('alerts') }}" class="{{ 'active' if request.endpoint in ['alerts','acknowledge_alert'] else '' }}">⚑ <span>Alerts</span></a>
+            <a href="{{ url_for('reports') }}" class="{{ 'active' if request.endpoint in ['reports','export_reports'] else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='clipboard-icon.png') }}" alt="" aria-hidden="true"> <span>Reports</span></a>
+            {% if current_role in ['Administrator', 'Auditor'] %}
+            <span class="nav-label">ADMINISTRATION</span>
+            <a href="{{ url_for('users') }}" class="{{ 'active' if request.endpoint in ['users','edit_user','resend_email_verification','export_user_access','export_audit_logs'] else '' }}"><img class="nav-status-icon" src="{{ url_for('static', filename='multiple-users-icon.png') }}" alt="" aria-hidden="true"> <span>Users &amp; activity</span></a>
+            {% endif %}
+            <div class="desktop-nav-bottom">
+              <form method="post" action="{{ url_for('logout') }}">
+                <input type="hidden" name="_csrf" value="{{ csrf_token }}">
+                <button class="logout">↪ Sign out</button>
+              </form>
+            </div>
+          </nav>
+        </details>
         <div>
           <span class="eyebrow">OPERATIONS / FIRE SAFETY</span>
           <h1>{% block page_heading %}Overview{% endblock %}</h1>
@@ -64,6 +103,16 @@
         </div>
         {% endif %}
       {% endwith %}
+
+      {% if current_user and current_email_status != 'verified' %}
+      <div class="email-status-notice">
+        {% if current_email_status == 'pending' %}
+        Your email address is not verified. Verify it before your next sign-in.
+        {% else %}
+        No verified email address is on file for this account. Contact an administrator to add one.
+        {% endif %}
+      </div>
+      {% endif %}
 
       {% block content %}{% endblock %}
       <footer>

@@ -1,10 +1,14 @@
-import os, sqlite3, secrets, json, csv, io
-from datetime import datetime, date, timedelta
+import os, re, sqlite3, secrets, json, csv, io, hashlib, smtplib
+from email.message import EmailMessage
+from email.utils import parseaddr
+from datetime import datetime, date, timedelta, timezone
 from functools import wraps
+from dotenv import load_dotenv
 from flask import Flask, render_template, request, redirect, url_for, session, flash, g, abort, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(APP_DIR, ".env"))
 DB_PATH = os.path.join(APP_DIR, "firewatch.db")
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "replace-this-development-secret-key")
@@ -14,6 +18,11 @@ STATUSES = ["Normal", "Needs Inspection", "Undercharged", "Removed", "Tampered",
 INSPECTION_RESULTS = ["Normal", "Undercharged", "Damaged / Needs Servicing", "Removed"]
 USER_ROLES = ("Administrator", "Safety Officer", "Auditor", "Field Reporter")
 MINIMUM_WEIGHT_KG = 5.8
+
+
+class EmailConfigurationError(RuntimeError):
+    pass
+
 
 def min_weight_for_type(_extinguisher_type):
     return MINIMUM_WEIGHT_KG
@@ -39,6 +48,114 @@ def alert_state_from_row(row):
     return "Open"
 
 
+def is_valid_email(value):
+    address = parseaddr(value)[1]
+    return address == value and re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", value) is not None
+
+
+def send_email(recipient, subject, body):
+    host = os.environ.get("MAIL_SERVER")
+    sender = os.environ.get("MAIL_DEFAULT_SENDER")
+    missing_settings = [
+        setting
+        for setting, value in (
+            ("MAIL_SERVER", host),
+            ("MAIL_DEFAULT_SENDER", sender),
+        )
+        if not value
+    ]
+    if missing_settings:
+        raise EmailConfigurationError(
+            "Email is not configured. Set " + " and ".join(missing_settings) + " in .env."
+        )
+
+    message = EmailMessage()
+    message["From"] = sender
+    message["To"] = recipient
+    message["Subject"] = subject
+    message.set_content(body)
+
+    try:
+        port = int(os.environ.get("MAIL_PORT", "587"))
+    except ValueError as error:
+        raise ValueError("MAIL_PORT must be a valid TCP port number.") from error
+    if not 1 <= port <= 65535:
+        raise ValueError("MAIL_PORT must be between 1 and 65535.")
+
+    username = os.environ.get("MAIL_USERNAME")
+    password = os.environ.get("MAIL_PASSWORD")
+    if username and not password:
+        raise EmailConfigurationError("MAIL_PASSWORD is required when MAIL_USERNAME is set.")
+    use_ssl = os.environ.get("MAIL_USE_SSL", "").lower() == "true"
+    use_tls = os.environ.get("MAIL_USE_TLS", "true").lower() == "true"
+    smtp_class = smtplib.SMTP_SSL if use_ssl else smtplib.SMTP
+    with smtp_class(host, port, timeout=15) as smtp:
+        if use_tls and not use_ssl:
+            smtp.starttls()
+        if username:
+            smtp.login(username, password or "")
+        smtp.send_message(message)
+
+
+def create_email_verification(conn, user_id, email):
+    token = secrets.token_urlsafe(32)
+    conn.execute(
+        """UPDATE users
+           SET email=?, email_verified=0, email_verification_token_hash=?,
+               email_verification_expires_at=?
+           WHERE id=?""",
+        (
+            email,
+            hashlib.sha256(token.encode("utf-8")).hexdigest(),
+            (datetime.now(timezone.utc) + timedelta(hours=24)).isoformat(timespec="seconds"),
+            user_id,
+        ),
+    )
+    return token
+
+
+def send_verification_email(email, token):
+    verification_url = url_for("verify_email", token=token, _external=True)
+    send_email(
+        email,
+        "Verify your FireWatch email address",
+        f"Verify your email address within 24 hours: {verification_url}",
+    )
+
+
+def send_alert_notifications(conn, alert_ids):
+    if not alert_ids:
+        return
+    recipients = conn.execute(
+        """SELECT email FROM users
+           WHERE is_active=1 AND email IS NOT NULL AND email_verified=1"""
+    ).fetchall()
+    for alert_id in alert_ids:
+        alert = conn.execute(
+            """SELECT a.alert_type, a.message, e.unit_code, e.location, e.floor
+               FROM alerts a JOIN extinguishers e ON e.id=a.extinguisher_id
+               WHERE a.id=?""",
+            (alert_id,),
+        ).fetchone()
+        if not alert:
+            continue
+        body = (
+            f"FireWatch safety alert: {alert['alert_type']}\n"
+            f"Unit: {alert['unit_code']}\n"
+            f"Location: {alert['floor']} - {alert['location']}\n"
+            f"Details: {alert['message']}"
+        )
+        for recipient in recipients:
+            try:
+                send_email(
+                    recipient["email"],
+                    f"FireWatch status alert: {alert['alert_type']}",
+                    body,
+                )
+            except (OSError, RuntimeError, ValueError, smtplib.SMTPException):
+                app.logger.exception("Could not deliver a FireWatch status alert email.")
+
+
 def ensure_status_alerts(conn):
     alert_messages = {
         "Undercharged": "Extinguisher weight is below the minimum.",
@@ -47,7 +164,7 @@ def ensure_status_alerts(conn):
     units = conn.execute(
         "SELECT id, status FROM extinguishers WHERE status IN ('Undercharged', 'Removed')"
     ).fetchall()
-    created_alert = False
+    created_alert_ids = []
 
     for unit in units:
         existing_alerts = conn.execute(
@@ -57,7 +174,7 @@ def ensure_status_alerts(conn):
         if any(alert_state_from_row(alert) != "Resolved" for alert in existing_alerts):
             continue
 
-        conn.execute(
+        cursor = conn.execute(
             "INSERT INTO alerts(extinguisher_id,alert_type,message,created_at,state) VALUES(?,?,?,?,?)",
             (
                 unit["id"],
@@ -67,9 +184,9 @@ def ensure_status_alerts(conn):
                 "Open",
             ),
         )
-        created_alert = True
+        created_alert_ids.append(cursor.lastrowid)
 
-    return created_alert
+    return created_alert_ids
 
 
 def derive_extinguisher_fields(extinguisher_type, last_inspection, bracket_id, current_weight=None):
@@ -131,7 +248,14 @@ def init_db():
       id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
       password_hash TEXT NOT NULL, full_name TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'Safety Officer',
-      role_id INTEGER REFERENCES roles(id)
+      role_id INTEGER REFERENCES roles(id), email TEXT,
+      email_verified INTEGER NOT NULL DEFAULT 0,
+      email_verification_token_hash TEXT,
+      email_verification_expires_at TEXT,
+      password_reset_token_hash TEXT,
+      password_reset_expires_at TEXT,
+      password_reset_requested_at TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS extinguishers (
       id INTEGER PRIMARY KEY AUTOINCREMENT, unit_code TEXT UNIQUE NOT NULL,
@@ -183,6 +307,22 @@ def init_db():
     user_columns = [row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()]
     if "role_id" not in user_columns:
         conn.execute("ALTER TABLE users ADD COLUMN role_id INTEGER REFERENCES roles(id)")
+    for column_name, column_sql in {
+        "email": "TEXT",
+        "email_verified": "INTEGER NOT NULL DEFAULT 0",
+        "email_verification_token_hash": "TEXT",
+        "email_verification_expires_at": "TEXT",
+        "password_reset_token_hash": "TEXT",
+        "password_reset_expires_at": "TEXT",
+        "password_reset_requested_at": "TEXT",
+        "is_active": "INTEGER NOT NULL DEFAULT 1",
+    }.items():
+        if column_name not in user_columns:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {column_name} {column_sql}")
+    conn.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique "
+        "ON users(email COLLATE NOCASE) WHERE email IS NOT NULL"
+    )
     audit_columns = [row[1] for row in conn.execute("PRAGMA table_info(audit_logs)").fetchall()]
     if "legacy_activity_id" not in audit_columns:
         conn.execute("ALTER TABLE audit_logs ADD COLUMN legacy_activity_id INTEGER")
@@ -355,7 +495,9 @@ def current_user_record():
     user_id = session.get("user_id")
     if not user_id:
         return None
-    return db().execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    return db().execute(
+        "SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)
+    ).fetchone()
 
 
 def login_required(fn):
@@ -389,7 +531,7 @@ def has_permission(user_id, permission):
         """SELECT 1 FROM users u
            JOIN role_permissions rp ON rp.role_id=u.role_id
            JOIN permissions p ON p.id=rp.permission_id
-           WHERE u.id=? AND p.code=?""",
+           WHERE u.id=? AND u.is_active=1 AND p.code=?""",
         (user_id, permission),
     ).fetchone() is not None
 
@@ -431,8 +573,12 @@ def audit_request(response):
             action = "login"
         elif endpoint == "delete_user":
             action = "delete"
+        elif endpoint == "reset_password":
+            action = "password_reset"
         if endpoint == "edit_user" and getattr(g, "audit_previous_values", {}).get("role") != request.form.get("role"):
             action = "role_change"
+            resource = "user_access"
+        elif endpoint == "reset_password":
             resource = "user_access"
         else:
             resource = endpoint
@@ -452,7 +598,9 @@ def audit_request(response):
     if actor:
         new_values = getattr(g, "audit_new_values", None) or {
             key: value for key, value in request.form.items()
-            if key.lower() not in ("_csrf", "password", "new_password", "current_password")
+            if key.lower() not in (
+                "_csrf", "password", "new_password", "confirm_password", "current_password"
+            )
         }
         before_after = {
             "previous": getattr(g, "audit_previous_values", None),
@@ -490,7 +638,16 @@ def inject_globals():
         session["full_name"] = user["full_name"]
         session["role"] = user["role"]
 
-    return {"csrf_token": session["_csrf"], "current_user": session.get("full_name"), "current_role": session.get("role")}
+    email_status = None
+    if user:
+        email_status = "verified" if user["email_verified"] else ("pending" if user["email"] else "missing")
+
+    return {
+        "csrf_token": session["_csrf"],
+        "current_user": session.get("full_name"),
+        "current_role": session.get("role"),
+        "current_email_status": email_status,
+    }
 
 @app.route("/")
 def index():
@@ -501,8 +658,19 @@ def login():
     if request.method == "POST":
         username = request.form.get("username","").strip()
         password = request.form.get("password","")
-        user = db().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+        user = db().execute(
+            "SELECT * FROM users WHERE username=? AND is_active=1", (username,)
+        ).fetchone()
+        if not user:
+            user = db().execute(
+                """SELECT * FROM users
+                   WHERE email=? COLLATE NOCASE AND is_active=1""",
+                (username,),
+            ).fetchone()
         if user and check_password_hash(user["password_hash"], password):
+            if user["email"] and not user["email_verified"]:
+                flash("This account's email address has not been verified. Contact an administrator.", "error")
+                return render_template("login.html")
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
@@ -513,6 +681,164 @@ def login():
             return redirect(url_for("dashboard"))
         flash("Invalid username or password.", "error")
     return render_template("login.html")
+
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "POST":
+        email = request.form.get("email", "").strip()
+        user = None
+        if is_valid_email(email):
+            user = db().execute(
+                """SELECT id, username, password_reset_requested_at FROM users
+                   WHERE email=? COLLATE NOCASE AND email_verified=1 AND is_active=1""",
+                (email,),
+            ).fetchone()
+
+        if user:
+            now = datetime.now(timezone.utc)
+            last_requested = user["password_reset_requested_at"]
+            cooldown_active = (
+                last_requested is not None
+                and datetime.fromisoformat(last_requested) > now - timedelta(minutes=1)
+            )
+            if not cooldown_active:
+                token = secrets.token_urlsafe(32)
+                expires_at = now + timedelta(hours=1)
+                conn = db()
+                conn.execute(
+                    """UPDATE users
+                       SET password_reset_token_hash=?, password_reset_expires_at=?,
+                           password_reset_requested_at=?
+                       WHERE id=?""",
+                    (
+                        hashlib.sha256(token.encode("utf-8")).hexdigest(),
+                        expires_at.isoformat(timespec="seconds"),
+                        now.isoformat(timespec="seconds"),
+                        user["id"],
+                    ),
+                )
+                conn.commit()
+                reset_url = url_for("reset_password", token=token, _external=True)
+                try:
+                    send_email(
+                        email,
+                        "Reset your FireWatch password",
+                        "A password reset was requested for your FireWatch account. "
+                        f"Use this link within one hour: {reset_url}\n"
+                        "If you did not request this, you can ignore this message.",
+                    )
+                except (EmailConfigurationError, OSError, ValueError, RuntimeError, smtplib.SMTPException):
+                    app.logger.exception("Could not deliver a FireWatch password reset email.")
+
+        flash(
+            "If an active account has that verified email address, a password reset link will be sent.",
+            "success",
+        )
+        return redirect(url_for("forgot_password"))
+
+    return render_template("forgot_password.html")
+
+
+@app.route("/reset-password/<token>", methods=["GET", "POST"])
+def reset_password(token):
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    conn = db()
+    user = conn.execute(
+        """SELECT id, username, password_reset_expires_at FROM users
+           WHERE password_reset_token_hash=? AND is_active=1""",
+        (token_hash,),
+    ).fetchone()
+    if not user:
+        flash("This password reset link is invalid or expired. Request a new one.", "error")
+        return redirect(url_for("forgot_password"))
+
+    expires_at = datetime.fromisoformat(user["password_reset_expires_at"])
+    if expires_at <= datetime.now(timezone.utc):
+        conn.execute(
+            """UPDATE users
+               SET password_reset_token_hash=NULL, password_reset_expires_at=NULL,
+                   password_reset_requested_at=NULL
+               WHERE id=? AND password_reset_token_hash=?
+                 AND password_reset_expires_at=?""",
+            (user["id"], token_hash, user["password_reset_expires_at"]),
+        )
+        conn.commit()
+        flash("This password reset link is invalid or expired. Request a new one.", "error")
+        return redirect(url_for("forgot_password"))
+
+    if request.method == "POST":
+        password = request.form.get("new_password", "")
+        confirm_password = request.form.get("confirm_password", "")
+        if len(password) < 10:
+            flash("Password must be at least 10 characters.", "error")
+            return render_template("reset_password.html", token=token)
+        if password != confirm_password:
+            flash("The passwords do not match.", "error")
+            return render_template("reset_password.html", token=token)
+
+        g.audit_previous_values = {"password": "reset link"}
+        g.audit_actor = {"id": user["id"], "username": user["username"]}
+        cursor = conn.execute(
+            """UPDATE users
+               SET password_hash=?, password_reset_token_hash=NULL,
+                   password_reset_expires_at=NULL, password_reset_requested_at=NULL
+               WHERE id=? AND password_reset_token_hash=?
+                 AND password_reset_expires_at=? AND is_active=1""",
+            (
+                generate_password_hash(password),
+                user["id"],
+                token_hash,
+                user["password_reset_expires_at"],
+            ),
+        )
+        if cursor.rowcount != 1:
+            conn.rollback()
+            flash("This password reset link is invalid or expired. Request a new one.", "error")
+            return redirect(url_for("forgot_password"))
+        conn.commit()
+        g.audit_state_changed = True
+        g.audit_new_values = {"user_id": user["id"]}
+        flash("Password reset. Sign in with your new password.", "success")
+        return redirect(url_for("login"))
+
+    return render_template("reset_password.html", token=token)
+
+
+@app.route("/verify-email/<token>", methods=["GET", "POST"])
+def verify_email(token):
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    user = db().execute(
+        """SELECT id, email_verification_expires_at FROM users
+           WHERE email_verification_token_hash=?""",
+        (token_hash,),
+    ).fetchone()
+    if not user:
+        flash("This verification link is invalid or has already been used.", "error")
+        return redirect(url_for("login"))
+
+    expires_at = datetime.fromisoformat(user["email_verification_expires_at"])
+    if expires_at < datetime.now(timezone.utc):
+        db().execute(
+            """UPDATE users SET email_verification_token_hash=NULL,
+               email_verification_expires_at=NULL WHERE id=?""",
+            (user["id"],),
+        )
+        db().commit()
+        flash("This verification link has expired. Ask an administrator to send a new one.", "error")
+        return redirect(url_for("login"))
+
+    if request.method == "POST":
+        db().execute(
+            """UPDATE users SET email_verified=1, email_verification_token_hash=NULL,
+               email_verification_expires_at=NULL WHERE id=?""",
+            (user["id"],),
+        )
+        db().commit()
+        return render_template("email_verified.html")
+
+    return render_template("verify_email.html", token=token)
+
 
 @app.route("/logout", methods=["POST"])
 @login_required
@@ -528,8 +854,10 @@ def logout():
 def dashboard():
     conn = db()
     units = conn.execute("SELECT * FROM extinguishers ORDER BY unit_code").fetchall()
-    if ensure_status_alerts(conn):
+    created_alert_ids = ensure_status_alerts(conn)
+    if created_alert_ids:
         conn.commit()
+        send_alert_notifications(conn, created_alert_ids)
         g.audit_state_changed = True
         g.audit_new_values = {"source": "status_reconciliation"}
     open_alert_count = sum(
@@ -714,9 +1042,11 @@ def inspections():
         next_date = (inspection_day + timedelta(days=30)).isoformat()
         conn.execute("UPDATE extinguishers SET weight_kg=?,last_inspection=?,next_inspection=?,status=?,updated_at=? WHERE id=?",
                      (None if measured_weight is None else measured_weight, inspection_date, next_date, status, datetime.now().isoformat(timespec="minutes"), unit["id"]))
+        new_alert_ids = []
         if result != "Normal":
-            conn.execute("INSERT INTO alerts(extinguisher_id,alert_type,message,created_at,state) VALUES(?,?,?,?,?)",
+            cursor = conn.execute("INSERT INTO alerts(extinguisher_id,alert_type,message,created_at,state) VALUES(?,?,?,?,?)",
                          (unit["id"], result, f"Inspection recorded: {result}. {notes}", datetime.now().isoformat(timespec="minutes"), "Open"))
+            new_alert_ids.append(cursor.lastrowid)
 
         active_alerts = conn.execute("SELECT * FROM alerts WHERE extinguisher_id=? AND state IN ('Open','Acknowledged')", (unit["id"],)).fetchall()
         if result == "Normal":
@@ -725,6 +1055,7 @@ def inspections():
                              (datetime.now().isoformat(timespec="minutes"), alert["id"]))
 
         conn.commit()
+        send_alert_notifications(conn, new_alert_ids)
         g.audit_state_changed = True
         flash("Inspection record saved.", "success")
         return redirect(url_for("inspections", unit_id=unit["id"], selected_only=1))
@@ -868,8 +1199,9 @@ def edit_inspection(inspection_id):
                     inspection["extinguisher_id"],
                 ),
             )
+            new_alert_ids = []
             if latest["result"] != "Normal":
-                conn.execute(
+                cursor = conn.execute(
                     """INSERT INTO alerts
                        (extinguisher_id, alert_type, message, created_at, state)
                        VALUES(?, ?, ?, ?, 'Open')""",
@@ -880,9 +1212,13 @@ def edit_inspection(inspection_id):
                         datetime.now().isoformat(timespec="minutes"),
                     ),
                 )
-            ensure_status_alerts(conn)
+                new_alert_ids.append(cursor.lastrowid)
+            new_alert_ids.extend(ensure_status_alerts(conn))
+        else:
+            new_alert_ids = []
 
         conn.commit()
+        send_alert_notifications(conn, new_alert_ids)
         g.audit_state_changed = True
         flash("Inspection record updated.", "success")
         return redirect(
@@ -906,16 +1242,17 @@ def edit_inspection(inspection_id):
 def alerts():
     conn = db()
     active_filter = request.args.get("state", "All")
-    created_alert = ensure_status_alerts(conn)
+    created_alert_ids = ensure_status_alerts(conn)
     units = conn.execute("SELECT * FROM extinguishers WHERE next_inspection IS NOT NULL AND next_inspection < ? ORDER BY next_inspection ASC", (date.today().isoformat(),)).fetchall()
     for unit in units:
         existing = conn.execute("SELECT id FROM alerts WHERE extinguisher_id=? AND state IN ('Open','Acknowledged') AND alert_type='Inspection overdue' LIMIT 1", (unit["id"],)).fetchone()
         if not existing:
-            conn.execute("INSERT INTO alerts(extinguisher_id,alert_type,message,created_at,state) VALUES(?,?,?,?,?)",
+            cursor = conn.execute("INSERT INTO alerts(extinguisher_id,alert_type,message,created_at,state) VALUES(?,?,?,?,?)",
                          (unit["id"], "Inspection overdue", f"Inspection overdue since {unit['next_inspection']}", datetime.now().isoformat(timespec="minutes"), "Open"))
-            created_alert = True
+            created_alert_ids.append(cursor.lastrowid)
     conn.commit()
-    if created_alert:
+    send_alert_notifications(conn, created_alert_ids)
+    if created_alert_ids:
         g.audit_state_changed = True
         g.audit_new_values = {"source": "alert_reconciliation"}
     rows = conn.execute("""SELECT a.*, e.unit_code, e.location, e.floor, e.extinguisher_type,
@@ -1007,7 +1344,8 @@ def export_reports():
 @require_permission("user_access:export")
 def export_user_access():
     rows = db().execute(
-        "SELECT username, full_name, role FROM users ORDER BY username"
+        """SELECT username, full_name, role FROM users
+           WHERE is_active=1 ORDER BY username"""
     ).fetchall()
     output = io.StringIO()
     writer = csv.writer(output)
@@ -1050,25 +1388,40 @@ def users():
     conn = db()
     if request.method == "POST":
         f = request.form
-        username, password, full_name, role = (f.get("username","").strip(), f.get("password",""), f.get("full_name","").strip(), f.get("role","Safety Officer"))
-        if not username or len(password) < 10 or not full_name or role not in USER_ROLES:
-            flash("Enter all fields. Password must be at least 10 characters.", "error")
+        username = f.get("username", "").strip()
+        password = f.get("password", "")
+        full_name = f.get("full_name", "").strip()
+        email = f.get("email", "").strip().lower()
+        role = f.get("role", "Safety Officer")
+        if not username or len(password) < 10 or not full_name or role not in USER_ROLES or not is_valid_email(email):
+            flash("Enter all fields with a valid email address. Password must be at least 10 characters.", "error")
         else:
             try:
                 role_id = conn.execute(
                     "SELECT id FROM roles WHERE name=?", (role,)
                 ).fetchone()["id"]
-                conn.execute(
-                    "INSERT INTO users(username,password_hash,full_name,role,role_id) VALUES(?,?,?,?,?)",
-                    (username, generate_password_hash(password), full_name, role, role_id),
+                cursor = conn.execute(
+                    """INSERT INTO users(username,password_hash,full_name,role,role_id,email)
+                       VALUES(?,?,?,?,?,?)""",
+                    (username, generate_password_hash(password), full_name, role, role_id, email),
                 )
+                user_id = cursor.lastrowid
+                token = create_email_verification(conn, user_id, email)
                 conn.commit()
                 g.audit_state_changed = True
-                flash("User created.", "success")
+                delivery_error = send_verification_email_safely(email, token)
+                if not delivery_error:
+                    flash("User created. A verification email was sent.", "success")
+                else:
+                    flash(f"User created, but {delivery_error} Correct the settings and resend the verification email.", "error")
             except sqlite3.IntegrityError:
-                flash("That username already exists.", "error")
+                conn.rollback()
+                flash("That username or email address is already in use.", "error")
         return redirect(url_for("users"))
-    all_users = conn.execute("SELECT id,username,full_name,role FROM users ORDER BY username").fetchall()
+    all_users = conn.execute(
+        """SELECT id,username,full_name,role,email,email_verified FROM users
+           WHERE is_active=1 ORDER BY username"""
+    ).fetchall()
     logs = conn.execute(
         "SELECT actor_username AS username, action, created_at FROM audit_logs ORDER BY id DESC LIMIT 20"
     ).fetchall()
@@ -1079,23 +1432,26 @@ def users():
 @require_permission("users:update")
 def edit_user(user_id):
     conn = db()
-    user = conn.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    user = conn.execute(
+        "SELECT * FROM users WHERE id=? AND is_active=1", (user_id,)
+    ).fetchone()
     if not user:
         abort(404)
 
     if request.method == "POST":
         g.audit_previous_values = {
             "username": user["username"], "full_name": user["full_name"],
-            "role": user["role"],
+            "role": user["role"], "email": user["email"],
         }
         f = request.form
         username = f.get("username", "").strip()
         full_name = f.get("full_name", "").strip()
+        email = f.get("email", "").strip().lower()
         role = f.get("role", "")
         password = f.get("password", "")
 
-        if not username or not full_name or role not in USER_ROLES:
-            flash("Enter a username and full name, and choose a valid role.", "error")
+        if not username or not full_name or role not in USER_ROLES or (email and not is_valid_email(email)):
+            flash("Enter a username and full name, choose a valid role, and enter a valid email address.", "error")
             return redirect(url_for("edit_user", user_id=user_id))
         if password and len(password) < 10:
             flash("Password must be at least 10 characters.", "error")
@@ -1105,7 +1461,8 @@ def edit_user(user_id):
             return redirect(url_for("edit_user", user_id=user_id))
         if user["role"] == "Administrator" and role != "Administrator":
             other_admins = conn.execute(
-                "SELECT COUNT(*) FROM users WHERE role='Administrator' AND id != ?",
+                """SELECT COUNT(*) FROM users
+                   WHERE role='Administrator' AND is_active=1 AND id != ?""",
                 (user_id,),
             ).fetchone()[0]
             if other_admins == 0:
@@ -1116,33 +1473,99 @@ def edit_user(user_id):
             role_id = conn.execute(
                 "SELECT id FROM roles WHERE name=?", (role,)
             ).fetchone()["id"]
+            email_changed = email != (user["email"] or "")
+            verification_token = None
             if password:
                 conn.execute(
-                    "UPDATE users SET username=?, full_name=?, role=?, role_id=?, password_hash=? WHERE id=?",
-                    (username, full_name, role, role_id, generate_password_hash(password), user_id),
+                    """UPDATE users SET username=?, full_name=?, role=?, role_id=?,
+                       password_hash=?, email=? WHERE id=?""",
+                    (username, full_name, role, role_id, generate_password_hash(password), email or None, user_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE users SET username=?, full_name=?, role=?, role_id=? WHERE id=?",
-                    (username, full_name, role, role_id, user_id),
+                    """UPDATE users SET username=?, full_name=?, role=?, role_id=?,
+                       email=? WHERE id=?""",
+                    (username, full_name, role, role_id, email or None, user_id),
                 )
+            if email_changed:
+                if email:
+                    verification_token = create_email_verification(conn, user_id, email)
+                else:
+                    conn.execute(
+                        """UPDATE users SET email_verified=0,
+                           email_verification_token_hash=NULL,
+                           email_verification_expires_at=NULL WHERE id=?""",
+                        (user_id,),
+                    )
             conn.commit()
             g.audit_state_changed = True
-            flash("User updated.", "success")
+            if verification_token:
+                delivery_error = send_verification_email_safely(email, verification_token)
+                if not delivery_error:
+                    flash("User updated. A verification email was sent.", "success")
+                else:
+                    flash(f"User updated, but {delivery_error} Correct the settings and resend the verification email.", "error")
+            else:
+                flash("User updated.", "success")
             return redirect(url_for("users"))
         except sqlite3.IntegrityError:
             conn.rollback()
-            flash("That username is already in use.", "error")
+            flash("That username or email address is already in use.", "error")
             return redirect(url_for("edit_user", user_id=user_id))
 
     return render_template("user_form.html", user=user, roles=USER_ROLES)
+
+
+def send_verification_email_safely(email, token):
+    try:
+        send_verification_email(email, token)
+    except EmailConfigurationError as error:
+        app.logger.error("Could not deliver a FireWatch email verification message: %s", error)
+        return str(error)
+    except (OSError, ValueError, RuntimeError, smtplib.SMTPException):
+        app.logger.exception("Could not deliver a FireWatch email verification message.")
+        return "SMTP delivery failed. Check the app log and SMTP host, port, TLS mode, and credentials."
+    return None
+
+
+@app.route("/admin/users/<int:user_id>/email-verification", methods=["POST"])
+@login_required
+@require_permission("users:update")
+def resend_email_verification(user_id):
+    conn = db()
+    user = conn.execute(
+        "SELECT id, email, email_verified FROM users WHERE id=? AND is_active=1",
+        (user_id,),
+    ).fetchone()
+    if not user:
+        abort(404)
+    if not user["email"]:
+        flash("Add an email address before sending a verification link.", "error")
+        return redirect(url_for("edit_user", user_id=user_id))
+    if user["email_verified"]:
+        flash("This email address is already verified.", "success")
+        return redirect(url_for("edit_user", user_id=user_id))
+
+    token = create_email_verification(conn, user_id, user["email"])
+    conn.commit()
+    g.audit_state_changed = True
+    delivery_error = send_verification_email_safely(user["email"], token)
+    if not delivery_error:
+        flash("A new verification email was sent.", "success")
+    else:
+        flash(f"{delivery_error} Correct the settings and try again.", "error")
+    return redirect(url_for("edit_user", user_id=user_id))
+
 
 @app.route("/admin/users/<int:user_id>/delete", methods=["POST"])
 @login_required
 @require_permission("users:delete")
 def delete_user(user_id):
     conn = db()
-    user = conn.execute("SELECT id, username, role FROM users WHERE id=?", (user_id,)).fetchone()
+    user = conn.execute(
+        "SELECT id, username, role FROM users WHERE id=? AND is_active=1",
+        (user_id,),
+    ).fetchone()
     if not user:
         abort(404)
 
@@ -1152,14 +1575,29 @@ def delete_user(user_id):
 
     if user["role"] == "Administrator":
         admin_count = conn.execute(
-            "SELECT COUNT(*) FROM users WHERE role='Administrator'"
+            "SELECT COUNT(*) FROM users WHERE role='Administrator' AND is_active=1"
         ).fetchone()[0]
         if admin_count <= 1:
             flash("The last administrator cannot be deleted.", "error")
             return redirect(url_for("users"))
 
     g.audit_previous_values = dict(user)
-    conn.execute("DELETE FROM users WHERE id=?", (user_id,))
+    deleted_username = f"deleted-user-{user_id}"
+    suffix = 1
+    while conn.execute(
+        "SELECT 1 FROM users WHERE username=? AND id!=?",
+        (deleted_username, user_id),
+    ).fetchone():
+        deleted_username = f"deleted-user-{user_id}-{suffix}"
+        suffix += 1
+    conn.execute(
+        """UPDATE users
+           SET username=?, full_name='Deleted user', password_hash=?, email=NULL,
+               email_verified=0, email_verification_token_hash=NULL,
+               email_verification_expires_at=NULL, is_active=0
+           WHERE id=?""",
+        (deleted_username, generate_password_hash(secrets.token_urlsafe(32)), user_id),
+    )
     conn.commit()
     g.audit_state_changed = True
     flash("User deleted.", "success")
