@@ -7,12 +7,34 @@ from dotenv import load_dotenv
 from flask import Flask, render_template, request, redirect, url_for, session, flash, g, abort, make_response
 from werkzeug.security import generate_password_hash, check_password_hash
 
+try:  # Only needed when DATABASE_URL points the app at Supabase / Postgres.
+    import psycopg
+    from psycopg.adapt import Loader as _PgLoader
+except ImportError:  # SQLite-only local installs and the unit tests
+    psycopg = None
+    _PgLoader = object
+
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(APP_DIR, ".env"))
 DB_PATH = os.path.join(APP_DIR, "firewatch.db")
+
+# With DATABASE_URL set (Vercel + Supabase) the app uses Postgres. Without it,
+# the app falls back to the local SQLite file, which is what the tests use.
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_POSTGRES = bool(DATABASE_URL)
+if os.environ.get("VERCEL") and not USE_POSTGRES:
+    raise RuntimeError(
+        "DATABASE_URL is not set. Add your Supabase connection string to the "
+        "Vercel project's Environment Variables and redeploy."
+    )
+
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "replace-this-development-secret-key")
-app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax")
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=bool(os.environ.get("VERCEL")),
+)
 
 STATUSES = ["Normal", "Needs Inspection", "Undercharged", "Removed", "Tampered", "Offline"]
 INSPECTION_RESULTS = ["Normal", "Undercharged", "Damaged / Needs Servicing", "Removed"]
@@ -212,11 +234,180 @@ def derive_extinguisher_fields(extinguisher_type, last_inspection, bracket_id, c
     }
 
 
+# --------------------------------------------------------------------------
+# Postgres (Supabase) support
+#
+# The routes were written for SQLite (``?`` placeholders, sqlite3.Row rows,
+# 0/1 flags, ISO-string dates). PgConnection wraps psycopg so those routes
+# run unchanged against Postgres: it translates the SQL and returns rows and
+# values in the shapes the routes already expect.
+# --------------------------------------------------------------------------
+if psycopg is not None:
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError, psycopg.IntegrityError)
+else:
+    DB_INTEGRITY_ERRORS = (sqlite3.IntegrityError,)
+
+_TABLES_WITH_ID = {"users", "extinguishers", "inspections", "alerts", "audit_logs", "activity_logs"}
+_BOOL_FLAG_SQL = re.compile(r"\b(is_active|email_verified|acknowledged)\s*(=|!=|<>)\s*([01])\b")
+_NOCASE_SQL = re.compile(r"([\w.]+)\s*=\s*\?\s+COLLATE\s+NOCASE", re.IGNORECASE)
+_INSERT_SQL = re.compile(r"\s*INSERT\s+INTO\s+(\w+)", re.IGNORECASE)
+
+
+def translate_sql_for_postgres(sql, has_params=True):
+    """Return (postgres_sql, wants_returning_id) for a SQLite-style statement."""
+    sql = _BOOL_FLAG_SQL.sub(
+        lambda m: f"{m.group(1)} {m.group(2)} {'TRUE' if m.group(3) == '1' else 'FALSE'}", sql
+    )
+    sql = _NOCASE_SQL.sub(r"LOWER(\1) = LOWER(?)", sql)
+    sql = re.sub(r"\bLIKE\b", "ILIKE", sql)  # SQLite LIKE ignores case; Postgres LIKE does not
+    wants_id = False
+    insert = _INSERT_SQL.match(sql)
+    if insert and insert.group(1).lower() in _TABLES_WITH_ID and "RETURNING" not in sql.upper():
+        sql = sql.rstrip().rstrip(";") + " RETURNING id"
+        wants_id = True
+    if has_params:
+        sql = sql.replace("%", "%%").replace("?", "%s")
+    return sql, wants_id
+
+
+class PgRow:
+    """Row that behaves like sqlite3.Row: row[0], row["name"], dict(row), iteration."""
+
+    __slots__ = ("_keys", "_values")
+
+    def __init__(self, keys, values):
+        self._keys = keys
+        self._values = values
+
+    def __getitem__(self, key):
+        if isinstance(key, (int, slice)):
+            return self._values[key]
+        try:
+            return self._values[self._keys.index(key)]
+        except ValueError:
+            raise IndexError("No item with that key") from None
+
+    def keys(self):
+        return list(self._keys)
+
+    def __iter__(self):
+        return iter(self._values)
+
+    def __len__(self):
+        return len(self._values)
+
+
+def _pg_row_factory(cursor):
+    keys = [column.name for column in cursor.description] if cursor.description else []
+    return lambda values: PgRow(keys, values)
+
+
+class _PgDateLoader(_PgLoader):
+    """date -> 'YYYY-MM-DD' (the routes treat dates as ISO strings)."""
+
+    def load(self, data):
+        return bytes(data).decode()
+
+
+class _PgTimestampLoader(_PgLoader):
+    """timestamp -> 'YYYY-MM-DDTHH:MM:SS' (ISO string, like the SQLite data)."""
+
+    def load(self, data):
+        return bytes(data).decode().replace(" ", "T", 1)
+
+
+class _PgNumericLoader(_PgLoader):
+    def load(self, data):
+        return float(bytes(data))
+
+
+class _PgBoolLoader(_PgLoader):
+    """boolean -> 1/0 (the routes compare flags with 1/0)."""
+
+    def load(self, data):
+        return 1 if bytes(data) == b"t" else 0
+
+
+class _PgTextLoader(_PgLoader):
+    def load(self, data):
+        return bytes(data).decode()
+
+
+class PgCursor:
+    def __init__(self, cursor, wants_id):
+        self._cursor = cursor
+        self.lastrowid = None
+        if wants_id:
+            row = cursor.fetchone()
+            self.lastrowid = row[0] if row else None
+
+    @property
+    def rowcount(self):
+        return self._cursor.rowcount
+
+    def fetchone(self):
+        return self._cursor.fetchone()
+
+    def fetchall(self):
+        return self._cursor.fetchall()
+
+    def __iter__(self):
+        return iter(self._cursor.fetchall())
+
+
+class PgConnection:
+    def __init__(self, url):
+        if psycopg is None:
+            raise RuntimeError(
+                "DATABASE_URL is set but psycopg is not installed. "
+                "Add 'psycopg[binary]' to requirements.txt."
+            )
+        # prepare_threshold=None: Supabase's transaction pooler (port 6543)
+        # does not support prepared statements.
+        self._conn = psycopg.connect(
+            url, row_factory=_pg_row_factory, prepare_threshold=None, connect_timeout=10
+        )
+        adapters = self._conn.adapters
+        adapters.register_loader("date", _PgDateLoader)
+        adapters.register_loader("timestamp", _PgTimestampLoader)
+        adapters.register_loader("numeric", _PgNumericLoader)
+        adapters.register_loader("bool", _PgBoolLoader)
+        adapters.register_loader("json", _PgTextLoader)
+        adapters.register_loader("jsonb", _PgTextLoader)
+
+    def execute(self, sql, params=None):
+        has_params = params is not None and len(params) > 0
+        sql, wants_id = translate_sql_for_postgres(sql, has_params)
+        cursor = self._conn.cursor()
+        cursor.execute(sql, tuple(params) if has_params else None)
+        return PgCursor(cursor, wants_id)
+
+    def commit(self):
+        self._conn.commit()
+
+    def rollback(self):
+        self._conn.rollback()
+
+    def close(self):
+        self._conn.close()
+
+
+def parse_utc(value):
+    """Parse a stored timestamp as an aware UTC datetime (Postgres returns naive ones)."""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
 def db():
     if "db" not in g:
-        g.db = sqlite3.connect(DB_PATH)
-        g.db.row_factory = sqlite3.Row
-        g.db.execute("PRAGMA foreign_keys = ON")
+        if USE_POSTGRES:
+            g.db = PgConnection(DATABASE_URL)
+        else:
+            g.db = sqlite3.connect(DB_PATH)
+            g.db.row_factory = sqlite3.Row
+            g.db.execute("PRAGMA foreign_keys = ON")
     return g.db
 
 @app.teardown_appcontext
@@ -700,7 +891,7 @@ def forgot_password():
             last_requested = user["password_reset_requested_at"]
             cooldown_active = (
                 last_requested is not None
-                and datetime.fromisoformat(last_requested) > now - timedelta(minutes=1)
+                and parse_utc(last_requested) > now - timedelta(minutes=1)
             )
             if not cooldown_active:
                 token = secrets.token_urlsafe(32)
@@ -753,7 +944,7 @@ def reset_password(token):
         flash("This password reset link is invalid or expired. Request a new one.", "error")
         return redirect(url_for("forgot_password"))
 
-    expires_at = datetime.fromisoformat(user["password_reset_expires_at"])
+    expires_at = parse_utc(user["password_reset_expires_at"])
     if expires_at <= datetime.now(timezone.utc):
         conn.execute(
             """UPDATE users
@@ -817,7 +1008,7 @@ def verify_email(token):
         flash("This verification link is invalid or has already been used.", "error")
         return redirect(url_for("login"))
 
-    expires_at = datetime.fromisoformat(user["email_verification_expires_at"])
+    expires_at = parse_utc(user["email_verification_expires_at"])
     if expires_at < datetime.now(timezone.utc):
         db().execute(
             """UPDATE users SET email_verification_token_hash=NULL,
@@ -948,7 +1139,7 @@ def new_extinguisher():
             g.audit_state_changed = True
             flash("Extinguisher registered.", "success")
             return redirect(url_for("extinguishers"))
-        except (sqlite3.IntegrityError, ValueError, KeyError):
+        except DB_INTEGRITY_ERRORS + (ValueError, KeyError):
             db().rollback()
             flash("Could not save. Check required fields and that the unit code is unique.", "error")
     return render_template("extinguisher_form.html", unit=None, statuses=STATUSES)
@@ -975,7 +1166,7 @@ def edit_extinguisher(unit_id):
             g.audit_state_changed = True
             flash("Extinguisher updated.", "success")
             return redirect(url_for("extinguishers"))
-        except (sqlite3.IntegrityError, ValueError, KeyError):
+        except DB_INTEGRITY_ERRORS + (ValueError, KeyError):
             db().rollback(); flash("Could not save. Check the fields and unique unit code.", "error")
     return render_template("extinguisher_form.html", unit=unit, statuses=STATUSES)
 
@@ -1414,7 +1605,7 @@ def users():
                     flash("User created. A verification email was sent.", "success")
                 else:
                     flash(f"User created, but {delivery_error} Correct the settings and resend the verification email.", "error")
-            except sqlite3.IntegrityError:
+            except DB_INTEGRITY_ERRORS:
                 conn.rollback()
                 flash("That username or email address is already in use.", "error")
         return redirect(url_for("users"))
@@ -1508,7 +1699,7 @@ def edit_user(user_id):
             else:
                 flash("User updated.", "success")
             return redirect(url_for("users"))
-        except sqlite3.IntegrityError:
+        except DB_INTEGRITY_ERRORS:
             conn.rollback()
             flash("That username or email address is already in use.", "error")
             return redirect(url_for("edit_user", user_id=user_id))
@@ -1614,6 +1805,7 @@ def not_found(_): return render_template("error.html", code=404, message="The re
 @app.errorhandler(400)
 def bad_request(e): return render_template("error.html", code=400, message=getattr(e, "description", "Bad request.")), 400
 
-init_db()
+if not USE_POSTGRES:
+    init_db()  # SQLite only; the Supabase schema already exists.
 if __name__ == "__main__":
     app.run(debug=True)
