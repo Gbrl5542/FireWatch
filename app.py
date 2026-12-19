@@ -40,6 +40,8 @@ STATUSES = ["Normal", "Needs Inspection", "Undercharged", "Removed", "Tampered",
 INSPECTION_RESULTS = ["Normal", "Undercharged", "Damaged / Needs Servicing", "Removed"]
 USER_ROLES = ("Administrator", "Safety Officer", "Auditor", "Field Reporter")
 MINIMUM_WEIGHT_KG = 5.8
+SENSOR_HEARTBEAT_TIMEOUT_SECONDS = 90
+sensor_heartbeats = {}
 
 
 class EmailConfigurationError(RuntimeError):
@@ -812,7 +814,7 @@ def audit_request(response):
 
 @app.before_request
 def csrf_guard():
-    if request.method == "POST" and request.endpoint not in ("login",):
+    if request.method == "POST" and request.endpoint not in ("login", "sensor_heartbeat", "sensor_report"):
         token = session.get("_csrf")
         supplied = request.form.get("_csrf")
         if not token or not supplied or not secrets.compare_digest(token, supplied):
@@ -1039,6 +1041,140 @@ def logout():
     session.clear()
     return redirect(url_for("login"))
 
+@app.route("/api/sensors/heartbeat", methods=["POST"])
+def sensor_heartbeat():
+    configured_key = os.environ.get("SENSOR_API_KEY", "").strip()
+    if not configured_key:
+        return {"error": "Sensor integration is not configured."}, 503
+
+    supplied_key = request.headers.get("X-Sensor-Key", "").strip()
+    authorization = request.headers.get("Authorization", "")
+    if authorization.startswith("Bearer "):
+        supplied_key = authorization.removeprefix("Bearer ").strip()
+    if not supplied_key or not secrets.compare_digest(supplied_key, configured_key):
+        return {"error": "Unauthorized."}, 401
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        payload = request.form.to_dict()
+    sensor_id = str(payload.get("sensor_id") or payload.get("bracket_id") or "default").strip()
+    if not sensor_id:
+        sensor_id = "default"
+    sensor_heartbeats[sensor_id] = datetime.now(timezone.utc)
+    return {
+        "status": "ok",
+        "sensor_id": sensor_id,
+        "received_at": sensor_heartbeats[sensor_id].isoformat(),
+    }
+
+@app.route("/api/report", methods=["POST"])
+def sensor_report():
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return {"error": "Request body must be a JSON object."}, 400
+
+    bracket = payload.get("bracket")
+    if bracket is None:
+        bracket = payload.get("bracket_id")
+    bracket = str(bracket).strip() if bracket is not None else ""
+    if not bracket:
+        return {"error": "bracket is required."}, 400
+
+    location = str(payload.get("location", "")).strip()
+    tag = str(payload.get("tag", "none")).strip() or "none"
+    if "weight" not in payload or "tilt" not in payload or "removed" not in payload:
+        return {"error": "weight, tilt, and removed are required."}, 400
+    try:
+        weight = float(payload["weight"])
+        tilt = float(payload["tilt"])
+    except (TypeError, ValueError):
+        return {"error": "weight and tilt must be numbers."}, 400
+    if isinstance(payload["removed"], bool):
+        removed = payload["removed"]
+    else:
+        return {"error": "removed must be a boolean."}, 400
+
+    status = payload.get("status")
+    status_map = {"Inspection due": "Needs Inspection"}
+    status = status_map.get(status, status)
+    if status not in STATUSES:
+        return {"error": "status is invalid.", "accepted_statuses": STATUSES}, 400
+
+    days = payload.get("daysSinceInspection", 0)
+    if isinstance(days, bool) or not isinstance(days, int) or days < 0:
+        return {"error": "daysSinceInspection must be a non-negative integer."}, 400
+
+    reported_time = payload.get("time", 0)
+    if isinstance(reported_time, bool) or not isinstance(reported_time, (int, float)):
+        return {"error": "time must be Unix seconds or 0."}, 400
+    reported_time = int(reported_time)
+    if reported_time >= 100000000000:
+        reported_time = reported_time // 1000
+
+    now = datetime.now(timezone.utc)
+    if reported_time:
+        try:
+            reported_at = datetime.fromtimestamp(reported_time, timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            reported_at = now
+    else:
+        reported_at = now
+
+    conn = db()
+    unit = conn.execute(
+        "SELECT id FROM extinguishers WHERE bracket_id=?",
+        (bracket,),
+    ).fetchone()
+    updated_at = now.isoformat(timespec="seconds")
+    try:
+        if unit:
+            conn.execute(
+                """UPDATE extinguishers
+                   SET location=?, status=?, weight_kg=?, updated_at=?
+                   WHERE id=?""",
+                (location or "", status, weight, updated_at, unit["id"]),
+            )
+        else:
+            conn.execute(
+                """INSERT INTO extinguishers
+                   (unit_code,building,floor,location,extinguisher_type,last_inspection,
+                    next_inspection,status,weight_kg,min_weight_kg,bracket_id,notes,updated_at)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    bracket, "Sensor reported", "", location,
+                    "ABC Dry Chemical", None, None, status, weight,
+                    MINIMUM_WEIGHT_KG, bracket,
+                    f"Created by sensor report; tag={tag}; tilt={tilt:.1f}; "
+                    f"removed={str(removed).lower()}; days_since_inspection={days}; "
+                    f"reported_time={reported_at.isoformat()}",
+                    updated_at,
+                ),
+            )
+        conn.commit()
+    except DB_INTEGRITY_ERRORS:
+        conn.rollback()
+        existing = conn.execute(
+            "SELECT id FROM extinguishers WHERE unit_code=? OR bracket_id=?",
+            (bracket, bracket),
+        ).fetchone()
+        if not existing:
+            return {"error": "Unable to persist sensor report."}, 500
+        conn.execute(
+            "UPDATE extinguishers SET location=?,status=?,weight_kg=?,updated_at=? WHERE id=?",
+            (location or "", status, weight, updated_at, existing["id"]),
+        )
+        conn.commit()
+
+    sensor_heartbeats[bracket] = now
+    return {
+        "status": "ok",
+        "bracket": bracket,
+        "normalized_status": status,
+        "received_at": now.isoformat(timespec="seconds"),
+        "reported_at": reported_at.isoformat(timespec="seconds"),
+        "tag": tag,
+    }, 200
+
 @app.route("/dashboard")
 @login_required
 @require_permission("extinguishers:read")
@@ -1088,6 +1224,23 @@ def dashboard():
 
     inspections = conn.execute("""SELECT i.*, e.unit_code FROM inspections i JOIN extinguishers e ON e.id=i.extinguisher_id
                                   ORDER BY i.inspection_date DESC, i.id DESC LIMIT 5""").fetchall()
+    sensor_configured = bool(os.environ.get("SENSOR_API_KEY", "").strip())
+    latest_heartbeat = max(sensor_heartbeats.values(), default=None)
+    sensor_connected = bool(
+        sensor_configured
+        and latest_heartbeat
+        and (datetime.now(timezone.utc) - latest_heartbeat).total_seconds()
+        <= SENSOR_HEARTBEAT_TIMEOUT_SECONDS
+    )
+    if not sensor_configured:
+        sensor_status = "Unavailable"
+        sensor_status_detail = "Integration not configured"
+    elif sensor_connected:
+        sensor_status = "Connected"
+        sensor_status_detail = "Web heartbeat received"
+    else:
+        sensor_status = "Not connected"
+        sensor_status_detail = "No recent heartbeat"
     return render_template(
         "dashboard.html",
         units=units,
@@ -1096,6 +1249,8 @@ def dashboard():
         distribution=distribution,
         chart_background=chart_background,
         inspections=inspections,
+        sensor_status=sensor_status,
+        sensor_status_detail=sensor_status_detail,
     )
 
 @app.route("/extinguishers")

@@ -308,7 +308,7 @@ button {
 }
 .stats-grid {
   display:grid;
-  grid-template-columns:repeat(4,minmax(0,1fr));
+  grid-template-columns:repeat(5,minmax(0,1fr));
   gap:15px;
   margin-bottom:20px
 }
@@ -371,6 +371,28 @@ button {
 }
 .open-alerts-card:hover {
   border-color:#edc6c6
+}
+.sensor-status-card .sensor-status-value {
+  font-size:18px;
+  letter-spacing:-.5px;
+  margin-top:18px
+}
+.sensor-status-dot {
+  width:8px;
+  height:8px;
+  border-radius:50%;
+  background:#8795a7
+}
+.sensor-status-connected .sensor-status-dot {
+  background:#22b47e;
+  box-shadow:0 0 0 4px #22b47e20
+}
+.sensor-status-not-connected .sensor-status-dot {
+  background:#d72732;
+  box-shadow:0 0 0 4px #d7273220
+}
+.sensor-status-unavailable .sensor-status-dot {
+  background:#8795a7
 }
 .stat-icon.alert-icon {
   display:grid;
@@ -1568,7 +1590,8 @@ footer span {
   }
 }
 @media print {
-  .topbar .profile,.welcome-row .btn,.welcome-row button,footer,.form-panel form {
+  .topbar .profile,.topbar .desktop-nav-dropdown,.mobile-bottom-nav,.mobile-more,
+  .welcome-row .btn,.welcome-row button,footer,.form-panel form {
     display:none!important
   }
   .main-with-sidebar {

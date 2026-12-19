@@ -49,3 +49,43 @@ Demo account:
 - A dashboard status is not proof that a real extinguisher is safe. Keep required physical inspections and applicable fire-safety procedures in place.
 - Before real institutional use, arrange security review, access control review, encrypted transport, backups, audit retention, monitoring, deployment hardening, and approval from the bank. Do not put real branch layouts or security-sensitive details into a public demo.
 - `debug=True` is for local development only. Use a production WSGI server and `debug=False` for deployment.
+
+## Sensor web heartbeat (optional)
+Set `SENSOR_API_KEY` to a secret value and send authenticated POST requests to `/api/sensors/heartbeat`. The dashboard shows **Connected** after a heartbeat received within the last 90 seconds, **Not connected** when it becomes stale, or **Unavailable** when the integration key is not configured.
+
+Example:
+
+```text
+POST /api/sensors/heartbeat
+X-Sensor-Key: <SENSOR_API_KEY>
+Content-Type: application/json
+
+{"sensor_id":"bracket-001"}
+```
+
+Heartbeat state is held in the application process, so it resets when the app restarts or when running across multiple workers. Production deployments should replace this with shared authenticated storage.
+
+## ESP32 live report API
+The live report endpoint is `https://firewatchproj.vercel.app/api/report`. It accepts `POST` requests with `Content-Type: application/json` and does not require browser CSRF or an API header for hardware compatibility.
+
+The ESP32 payload contract is:
+
+```json
+{
+  "bracket": "BR-001",
+  "location": "Branch lobby",
+  "tag": "none",
+  "weight": 7.0,
+  "tilt": 0.0,
+  "removed": false,
+  "status": "Normal",
+  "daysSinceInspection": 0,
+  "time": 1700000000
+}
+```
+
+Supported status values are `Normal`, `Removed`, `Tampered`, `Undercharged`, and `Inspection due`. `Inspection due` is normalized to the website value `Needs Inspection`. `time` should be Unix seconds; zero or millisecond timestamps are accepted as a fallback.
+
+The ESP32 must use HTTPS directly, not the placeholder HTTP URL. A drop-in API client example is available in [firmware/firewatch_esp32_api.ino](/D:/FireWatch-main_2/FireWatch-main/firmware/firewatch_esp32_api.ino). It uses `WiFiClientSecure`, an 8-second timeout, and `setInsecure()` for development. Replace `setInsecure()` with the certificate CA for production certificate verification.
+
+Vercel deployment: ensure `vercel.json` and `api/index.py` are deployed, and configure `DATABASE_URL` and `SECRET_KEY` in the Vercel production environment. `/api/report` is public for hardware requests; if Vercel Deployment Protection or Password Protection is enabled, unauthenticated hardware requests can still be blocked even if the Flask route is reachable.

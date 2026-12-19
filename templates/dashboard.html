@@ -44,6 +44,14 @@
     <strong>{{ open_alert_count }}</strong>
     <small>Awaiting acknowledgement</small>
   </a>
+  <div class="stat-card sensor-status-card sensor-status-{{ sensor_status|lower|replace(' ', '-') }}">
+    <div class="stat-top">
+      <span>Sensor web connection</span>
+      <span class="sensor-status-dot" aria-hidden="true"></span>
+    </div>
+    <strong class="sensor-status-value">{{ sensor_status }}</strong>
+    <small>{{ sensor_status_detail }}</small>
+  </div>
 </div>
 
 <div class="dashboard-grid">
